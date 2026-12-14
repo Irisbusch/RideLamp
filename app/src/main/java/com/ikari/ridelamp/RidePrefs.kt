@@ -1,0 +1,26 @@
+package com.ikari.ridelamp
+
+import android.content.Context
+
+class RidePrefs(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    var gloveMode: Boolean
+        get() = prefs.getBoolean(KEY_GLOVE, false)
+        set(value) = prefs.edit().putBoolean(KEY_GLOVE, value).apply()
+
+    var forceLandscape: Boolean
+        get() = prefs.getBoolean(KEY_LANDSCAPE, false)
+        set(value) = prefs.edit().putBoolean(KEY_LANDSCAPE, value).apply()
+
+    var keepScreenOn: Boolean
+        get() = prefs.getBoolean(KEY_SCREEN_ON, true)
+        set(value) = prefs.edit().putBoolean(KEY_SCREEN_ON, value).apply()
+
+    companion object {
+        private const val PREFS = "ride_prefs"
+        private const val KEY_GLOVE = "glove_mode"
+        private const val KEY_LANDSCAPE = "force_landscape"
+        private const val KEY_SCREEN_ON = "keep_screen_on"
+    }
+}

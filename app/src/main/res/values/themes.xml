@@ -1,0 +1,66 @@
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <style name="Base.Theme.RideLamp" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/lime</item>
+        <item name="colorOnPrimary">@color/on_lime</item>
+        <item name="colorPrimaryContainer">@color/lime</item>
+        <item name="colorOnPrimaryContainer">@color/on_lime</item>
+        <item name="colorSecondary">@color/lime</item>
+        <item name="colorOnSecondary">@color/on_lime</item>
+        <item name="colorSurface">@color/grouped</item>
+        <item name="colorOnSurface">@color/text_primary</item>
+        <item name="colorOnSurfaceVariant">@color/text_secondary</item>
+        <item name="colorOutline">@color/stroke</item>
+        <item name="android:colorBackground">@color/bg</item>
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">false</item>
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:windowActivityTransitions">true</item>
+        <item name="materialButtonStyle">@style/Widget.RideLamp.Button</item>
+        <item name="colorControlHighlight">@color/ripple</item>
+    </style>
+
+    <style name="Theme.RideLamp" parent="Base.Theme.RideLamp" />
+
+    <style name="Widget.RideLamp.Button" parent="Widget.Material3.Button">
+        <item name="cornerRadius">@dimen/button_radius</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:letterSpacing">-0.01</item>
+        <item name="android:minHeight">@dimen/touch_min</item>
+        <item name="android:textSize">17sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="elevation">0dp</item>
+        <item name="android:stateListAnimator">@animator/btn_state_list</item>
+        <item name="rippleColor">@color/lime_dim</item>
+    </style>
+
+    <style name="Widget.RideLamp.Button.Gray" parent="Widget.RideLamp.Button">
+        <item name="backgroundTint">@color/surface</item>
+        <item name="android:textColor">@color/text_primary</item>
+        <item name="strokeColor">@color/stroke</item>
+        <item name="strokeWidth">1dp</item>
+        <item name="android:minHeight">@dimen/touch_min</item>
+        <item name="android:textSize">16sp</item>
+        <item name="rippleColor">@color/ripple</item>
+    </style>
+
+    <style name="Widget.RideLamp.TextAction" parent="Widget.Material3.Button.TextButton">
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textColor">@color/lime</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:minWidth">@dimen/touch_min</item>
+        <item name="android:minHeight">@dimen/touch_min</item>
+        <item name="android:paddingStart">@dimen/space_3</item>
+        <item name="android:paddingEnd">@dimen/space_3</item>
+        <item name="rippleColor">@color/lime_dim</item>
+        <item name="android:stateListAnimator">@animator/btn_state_list</item>
+    </style>
+
+    <style name="ShapeAppearance.RideLamp.AppIcon" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">22%</item>
+    </style>
+</resources>
