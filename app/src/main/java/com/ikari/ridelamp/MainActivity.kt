@@ -18,6 +18,7 @@ import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.Lifecycle
 import androidx.core.app.ActivityCompat
@@ -51,7 +52,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var searcher: PoiSearcher
     private lateinit var poiAdapter: PoiAdapter
     private lateinit var lampClient: LampBleClient
+    private lateinit var lampPickAdapter: LampPickAdapter
     private lateinit var prefs: RidePrefs
+    private var lampPickerVisible = false
+    private var pendingLampPicker = false
+    private var lampClientActive = false
 
     private val poiResults = mutableListOf<PoiChoice>()
     private var startPoint: NaviLatLng? = null
@@ -84,9 +89,13 @@ class MainActivity : AppCompatActivity() {
         AmapPrivacy.agree(this)
         locator = OnceLocator(this)
         searcher = PoiSearcher(this)
-        lampClient = LampBleClient(this) { state ->
-            runOnUiThread { showLampState(state) }
-        }
+        lampClient = LampBleClient(
+            this,
+            prefs,
+            onState = { state -> runOnUiThread { showLampState(state) } },
+            onDevices = { items -> runOnUiThread { showLampPickItems(items) } },
+            onNeedPick = { runOnUiThread { openLampPicker() } }
+        )
         navigator = RideNavigator(
             this,
             lamp = lampClient,
@@ -109,6 +118,26 @@ class MainActivity : AppCompatActivity() {
         binding.rvResults.adapter = poiAdapter
         binding.rvResults.itemAnimator = null
         binding.rvResults.overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+
+        lampPickAdapter = LampPickAdapter { item ->
+            lampClient.connect(item.address, item.name)
+            hideLampPicker()
+        }
+        binding.rvLampPick.layoutManager = LinearLayoutManager(this)
+        binding.rvLampPick.adapter = lampPickAdapter
+        binding.rowLampStatus.setOnClickListener { openLampPicker() }
+        binding.btnLampPickClose.setOnClickListener { hideLampPicker() }
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (lampPickerVisible) {
+                    hideLampPicker()
+                    return
+                }
+                isEnabled = false
+                onBackPressedDispatcher.onBackPressed()
+                isEnabled = true
+            }
+        })
 
         binding.btnSettings.setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
@@ -150,11 +179,18 @@ class MainActivity : AppCompatActivity() {
         val side = if (navigatingUi) 0 else insetSide
         val topExtra = if (navigatingUi) 0 else insetSide / 2
         val bottomExtra = if (navigatingUi) 0 else insetSide / 2
-        binding.root.updatePadding(
+        binding.contentMain.updatePadding(
             left = side,
             top = insetTop + topExtra,
             right = side,
             bottom = insetBottom + bottomExtra
+        )
+        val pickPad = resources.getDimensionPixelSize(R.dimen.screen_padding)
+        binding.panelLampPick.updatePadding(
+            left = pickPad,
+            top = insetTop + pickPad,
+            right = pickPad,
+            bottom = insetBottom + pickPad
         )
         val mapMargin = if (navigatingUi) 0 else resources.getDimensionPixelSize(R.dimen.block_gap)
         (binding.mapStage.layoutParams as? android.widget.LinearLayout.LayoutParams)?.let { lp ->
@@ -585,10 +621,22 @@ class MainActivity : AppCompatActivity() {
 
     private fun startLampIfPermitted() {
         if (LampBleClient.hasBlePermissions(this)) {
-            lampClient.start()
+            if (!lampClientActive) {
+                lampClient.start()
+                lampClientActive = true
+            }
         } else {
             showLampState(LampState.NeedPermission)
         }
+    }
+
+    private fun stopLampClientIfIdle() {
+        if (navigatingUi || !lampClientActive) return
+        if (lampPickerVisible) {
+            hideLampPicker()
+        }
+        lampClient.stop()
+        lampClientActive = false
     }
 
     private fun refreshLampPermissionUi() {
@@ -759,8 +807,22 @@ class MainActivity : AppCompatActivity() {
                 Manifest.permission.BLUETOOTH_CONNECT
             )
         } else {
-            emptyArray()
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
         }
+    }
+
+    private fun onBlePermissionSettled() {
+        refreshLampPermissionUi()
+        if (!LampBleClient.hasBlePermissions(this)) {
+            pendingLampPicker = false
+            return
+        }
+        if (pendingLampPicker) {
+            pendingLampPicker = false
+            openLampPicker()
+            return
+        }
+        startLampIfPermitted()
     }
 
     private fun showLampState(state: LampState) {
@@ -772,15 +834,50 @@ class MainActivity : AppCompatActivity() {
             LampState.Connected -> getString(R.string.lamp_connected)
             LampState.Reconnecting -> getString(R.string.lamp_reconnecting)
             LampState.Disconnected -> getString(R.string.lamp_disconnected)
+            LampState.ConnectFailed -> getString(R.string.lamp_connect_failed)
         }
         binding.tvLampStatus.text = text
         val dotColor = when (state) {
             LampState.Connected -> R.color.lime
             LampState.Scanning, LampState.Connecting, LampState.Reconnecting -> R.color.text_secondary
-            LampState.NeedPermission, LampState.BluetoothOff -> R.color.ios_red
+            LampState.NeedPermission, LampState.BluetoothOff, LampState.ConnectFailed -> R.color.ios_red
             LampState.Disconnected -> R.color.text_muted
         }
         binding.viewLampDot.background.mutate().setTint(ContextCompat.getColor(this, dotColor))
+    }
+
+    private fun openLampPicker() {
+        if (!LampBleClient.hasBlePermissions(this)) {
+            pendingLampPicker = true
+            requestBlePermissions()
+            showLampState(LampState.NeedPermission)
+            return
+        }
+        pendingLampPicker = false
+        if (lampPickerVisible) {
+            return
+        }
+        lampPickerVisible = true
+        binding.panelLampPick.visibility = View.VISIBLE
+        if (!lampClientActive) {
+            lampClient.start()
+            lampClientActive = true
+        }
+        lampClient.startPickerScan()
+    }
+
+    private fun hideLampPicker() {
+        if (!lampPickerVisible) return
+        lampPickerVisible = false
+        binding.panelLampPick.visibility = View.GONE
+        lampClient.stopPickerScan()
+    }
+
+    private fun showLampPickItems(items: List<LampScanItem>) {
+        if (!lampPickerVisible) return
+        lampPickAdapter.replaceAll(items, lampClient.connectedAddress())
+        binding.tvLampPickEmpty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+        binding.rvLampPick.visibility = if (items.isEmpty()) View.GONE else View.VISIBLE
     }
 
     private fun setStatus(text: String) {
@@ -859,18 +956,25 @@ class MainActivity : AppCompatActivity() {
                 if (hasLocationPermission()) {
                     centerPreviewOnUser()
                     setStatus("定位已允许，请再点一次导航或搜索")
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                        onBlePermissionSettled()
+                    }
                 } else {
                     setStatus("需要定位权限才能导航")
                 }
             }
             REQUEST_BLE -> {
-                refreshLampPermissionUi()
-                startLampIfPermitted()
+                onBlePermissionSettled()
             }
             REQUEST_NOTIFICATIONS -> {
                 // Navigation can proceed; notification may be limited if denied.
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        startLampIfPermitted()
     }
 
     override fun onResume() {
@@ -896,6 +1000,11 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
 
+    override fun onStop() {
+        stopLampClientIfIdle()
+        super.onStop()
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         binding.mapPreview.onSaveInstanceState(outState)
@@ -905,6 +1014,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         clearNaviRoutePolyline()
         lampClient.stop()
+        lampClientActive = false
         navigator.destroy()
         locator.release()
         binding.naviView.onDestroy()

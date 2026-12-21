@@ -7,5 +7,6 @@ enum class LampState {
     Connecting,
     Connected,
     Reconnecting,
-    Disconnected
+    Disconnected,
+    ConnectFailed
 }
