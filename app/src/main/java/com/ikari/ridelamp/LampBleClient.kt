@@ -301,11 +301,20 @@ class LampBleClient(
     private fun handleScanResult(result: ScanResult) {
         if (stopped) return
         val name = result.device.name ?: result.scanRecord?.deviceName
-        val snapshot = scanBook.upsert(result.device.address, name)
-        postDevices(snapshot)
-        if (pickerOpen || connected) return
-        val target = prefs.lampAddress ?: return
-        if (!result.device.address.equals(target, ignoreCase = true)) return
+        val upsert = scanBook.upsertDetailed(result.device.address, name)
+        if (upsert.changed) {
+            postDevices(upsert.items)
+        }
+        if (!LampPickPolicy.shouldAutoConnectOnScan(
+                pickerOpen = pickerOpen,
+                connected = connected,
+                connectInFlight = connectInFlight,
+                rememberedAddress = prefs.lampAddress,
+                scannedAddress = result.device.address,
+            )
+        ) {
+            return
+        }
         awaitingRememberedScan = false
         stopScan()
         connectDevice(result.device)

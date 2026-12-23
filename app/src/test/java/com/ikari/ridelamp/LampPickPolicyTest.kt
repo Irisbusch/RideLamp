@@ -27,4 +27,52 @@ class LampPickPolicyTest {
         assertFalse(LampPickPolicy.shouldAskPickAfterReconnectMisses(2))
         assertTrue(LampPickPolicy.shouldAskPickAfterReconnectMisses(3))
     }
+
+    @Test
+    fun autoConnect_whenRememberedScanIdle() {
+        assertTrue(
+            LampPickPolicy.shouldAutoConnectOnScan(
+                pickerOpen = false,
+                connected = false,
+                connectInFlight = false,
+                rememberedAddress = "AA:BB:CC:DD:EE:01",
+                scannedAddress = "aa:bb:cc:dd:ee:01",
+            )
+        )
+    }
+
+    @Test
+    fun autoConnect_skipsWhenConnectInFlight() {
+        assertFalse(
+            LampPickPolicy.shouldAutoConnectOnScan(
+                pickerOpen = false,
+                connected = false,
+                connectInFlight = true,
+                rememberedAddress = "AA:BB:CC:DD:EE:01",
+                scannedAddress = "AA:BB:CC:DD:EE:01",
+            )
+        )
+    }
+
+    @Test
+    fun autoConnect_skipsWhenPickerOpenOrAlreadyConnected() {
+        assertFalse(
+            LampPickPolicy.shouldAutoConnectOnScan(
+                pickerOpen = true,
+                connected = false,
+                connectInFlight = false,
+                rememberedAddress = "AA:BB:CC:DD:EE:01",
+                scannedAddress = "AA:BB:CC:DD:EE:01",
+            )
+        )
+        assertFalse(
+            LampPickPolicy.shouldAutoConnectOnScan(
+                pickerOpen = false,
+                connected = true,
+                connectInFlight = false,
+                rememberedAddress = "AA:BB:CC:DD:EE:01",
+                scannedAddress = "AA:BB:CC:DD:EE:01",
+            )
+        )
+    }
 }

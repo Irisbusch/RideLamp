@@ -348,6 +348,15 @@
             </LinearLayout>
 
             <ImageButton
+                android:id="@+id/btn_navi_lamp"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/lamp_pick_title"
+                android:padding="10dp"
+                android:src="@drawable/ic_lamp" />
+
+            <ImageButton
                 android:id="@+id/btn_navi_overview"
                 android:layout_width="44dp"
                 android:layout_height="44dp"

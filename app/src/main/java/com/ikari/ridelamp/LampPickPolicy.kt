@@ -15,4 +15,16 @@ object LampPickPolicy {
     fun shouldAskPickAfterReconnectMisses(misses: Int): Boolean {
         return misses >= RECONNECT_MISS_LIMIT
     }
+
+    fun shouldAutoConnectOnScan(
+        pickerOpen: Boolean,
+        connected: Boolean,
+        connectInFlight: Boolean,
+        rememberedAddress: String?,
+        scannedAddress: String,
+    ): Boolean {
+        if (pickerOpen || connected || connectInFlight) return false
+        if (!shouldConnectRemembered(rememberedAddress) || rememberedAddress == null) return false
+        return scannedAddress.equals(rememberedAddress, ignoreCase = true)
+    }
 }

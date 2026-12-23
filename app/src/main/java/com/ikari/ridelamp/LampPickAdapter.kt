@@ -35,6 +35,9 @@ class LampPickAdapter(
     override fun getItemCount(): Int = items.size
 
     fun replaceAll(next: List<LampScanItem>, connectedAddress: String?) {
+        if (!LampPickList.shouldRefresh(items, next, this.connectedAddress, connectedAddress)) {
+            return
+        }
         this.connectedAddress = connectedAddress
         items.clear()
         items.addAll(next)

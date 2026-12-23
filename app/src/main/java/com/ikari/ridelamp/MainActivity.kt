@@ -126,6 +126,7 @@ class MainActivity : AppCompatActivity() {
         binding.rvLampPick.layoutManager = LinearLayoutManager(this)
         binding.rvLampPick.adapter = lampPickAdapter
         binding.rowLampStatus.setOnClickListener { openLampPicker() }
+        binding.btnNaviLamp.setOnClickListener { openLampPicker() }
         binding.btnLampPickClose.setOnClickListener { hideLampPicker() }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -577,6 +578,13 @@ class MainActivity : AppCompatActivity() {
         binding.etDest.minHeight = dp(rowH)
         binding.btnSettings.minimumWidth = dp(if (glove) 52 else 44)
         binding.btnSettings.minimumHeight = dp(if (glove) 52 else 44)
+        val naviTap = dp(if (glove) 52 else 44)
+        binding.btnNaviLamp.minimumWidth = naviTap
+        binding.btnNaviLamp.minimumHeight = naviTap
+        binding.btnNaviExit.minimumWidth = naviTap
+        binding.btnNaviExit.minimumHeight = naviTap
+        binding.btnNaviOverview.minimumWidth = naviTap
+        binding.btnNaviOverview.minimumHeight = naviTap
     }
 
     private fun dp(value: Int): Int {
