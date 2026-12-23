@@ -27,4 +27,8 @@ object LampPickPolicy {
         if (!shouldConnectRemembered(rememberedAddress) || rememberedAddress == null) return false
         return scannedAddress.equals(rememberedAddress, ignoreCase = true)
     }
+
+    fun shouldPublishPickList(pickerOpen: Boolean): Boolean {
+        return pickerOpen
+    }
 }

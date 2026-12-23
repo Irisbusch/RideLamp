@@ -75,4 +75,10 @@ class LampPickPolicyTest {
             )
         )
     }
+
+    @Test
+    fun publishPickList_whenPickerOpenAfterConnectionChange() {
+        assertTrue(LampPickPolicy.shouldPublishPickList(pickerOpen = true))
+        assertFalse(LampPickPolicy.shouldPublishPickList(pickerOpen = false))
+    }
 }

@@ -379,6 +379,12 @@ class LampBleClient(
         reconnectAttempt = 0
         reconnectMisses = 0
         postState(LampState.Connected)
+        // Unchanged scan results no longer refresh the picker, so publish the
+        // current list after connect. showLampPickItems() then re-reads
+        // connectedAddress() and can mark the live lamp.
+        if (LampPickPolicy.shouldPublishPickList(pickerOpen)) {
+            postDevices(scanBook.snapshot())
+        }
     }
 
     private fun onRememberedScanMissed() {
@@ -476,7 +482,7 @@ class LampBleClient(
         releaseGatt()
         // Keep remembered address/name so the same lamp can be retried.
         postState(LampState.ConnectFailed)
-        if (pickerOpen) {
+        if (LampPickPolicy.shouldPublishPickList(pickerOpen)) {
             postDevices(scanBook.snapshot())
             return
         }
@@ -513,7 +519,7 @@ class LampBleClient(
             g?.close()
         } catch (_: Exception) {
         }
-        if (pickerOpen) {
+        if (LampPickPolicy.shouldPublishPickList(pickerOpen)) {
             postState(LampState.Disconnected)
             postDevices(scanBook.snapshot())
             return

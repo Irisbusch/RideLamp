@@ -59,6 +59,14 @@ class LampScanBookTest {
                 nextConnected = "AA:BB:CC:DD:EE:01",
             )
         )
+        assertTrue(
+            LampPickList.shouldRefresh(
+                current = items,
+                next = items,
+                currentConnected = "AA:BB:CC:DD:EE:01",
+                nextConnected = null,
+            )
+        )
     }
 
     @Test
