@@ -20,9 +20,20 @@ class LampDebugActivity : AppCompatActivity() {
         setContentView(binding.root)
         applySystemInsets()
 
-        lampClient = LampBleClient(this) { state ->
-            runOnUiThread { binding.tvLampState.text = labelFor(state) }
-        }
+        val prefs = RidePrefs(this)
+        lampClient = LampBleClient(
+            this,
+            prefs,
+            onState = { state -> runOnUiThread { binding.tvLampState.text = labelFor(state) } },
+            onNeedPick = {
+                runOnUiThread {
+                    if (!lampClient.hasRememberedLamp()) {
+                        binding.tvLampState.text = getString(R.string.lamp_debug_need_pick)
+                    }
+                }
+            },
+            allowPick = false,
+        )
 
         binding.btnBack.setOnClickListener { finish() }
         binding.btnLeft.setOnClickListener { sendGuidance(amapIcon = 2, meters = 100, label = "左转") }
@@ -34,10 +45,12 @@ class LampDebugActivity : AppCompatActivity() {
             binding.tvLastHex.text = getString(R.string.lamp_debug_hex_fmt, "到达", LampProtocol.toHex(bytes))
         }
 
-        if (LampBleClient.hasBlePermissions(this)) {
-            lampClient.start()
-        } else {
+        if (!LampBleClient.hasBlePermissions(this)) {
             binding.tvLampState.text = getString(R.string.lamp_need_permission)
+        } else if (!lampClient.hasRememberedLamp()) {
+            binding.tvLampState.text = getString(R.string.lamp_debug_need_pick)
+        } else {
+            lampClient.start()
         }
     }
 
@@ -72,6 +85,7 @@ class LampDebugActivity : AppCompatActivity() {
             LampState.Connected -> getString(R.string.lamp_connected)
             LampState.Reconnecting -> getString(R.string.lamp_reconnecting)
             LampState.Disconnected -> getString(R.string.lamp_disconnected)
+            LampState.ConnectFailed -> getString(R.string.lamp_connect_failed)
         }
     }
 
