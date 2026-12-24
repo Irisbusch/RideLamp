@@ -56,4 +56,10 @@
     <string name="lamp_debug_hex_fmt">%1$s → %2$s</string>
     <string name="lamp_debug_not_ready">车头未就绪，指令未发出</string>
     <string name="lamp_debug_status_idle">尚未读到车头状态</string>
+    <string name="lamp_pick_title">选择投影灯</string>
+    <string name="lamp_pick_empty">未发现设备</string>
+    <string name="lamp_pick_close">关闭</string>
+    <string name="lamp_pick_connected">当前</string>
+    <string name="lamp_connect_failed">灯连接失败</string>
+    <string name="lamp_debug_need_pick">请先在主界面选择投影灯</string>
 </resources>

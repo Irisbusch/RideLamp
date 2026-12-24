@@ -22,12 +22,17 @@ import androidx.core.content.ContextCompat
 
 class LampBleClient(
     context: Context,
+    private val prefs: RidePrefs,
     private val onState: (LampState) -> Unit,
+    private val onDevices: (List<LampScanItem>) -> Unit = {},
+    private val onNeedPick: () -> Unit = {},
+    private val allowPick: Boolean = true,
     private val onStatus: ((LampProtocol.Status?) -> Unit)? = null,
 ) {
     private val appContext = context.applicationContext
     private val handler = Handler(Looper.getMainLooper())
-    private val prefs = appContext.getSharedPreferences(PREFS_BIKE, Context.MODE_PRIVATE)
+    private val scanBook = LampScanBook()
+    private val scanGuard = LampScanGuard()
 
     private val bluetoothManager: BluetoothManager? =
         appContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -35,15 +40,20 @@ class LampBleClient(
 
     @Volatile
     private var stopped = true
-
+    private var pickerOpen = false
+    private var awaitingRememberedScan = false
+    private var reconnectMisses = 0
     private var gatt: BluetoothGatt? = null
     private var control: BluetoothGattCharacteristic? = null
     private var statusChar: BluetoothGattCharacteristic? = null
     private var ccc: BluetoothGattDescriptor? = null
     private var ready = false
+    private var connectInFlight = false
     private var reconnectAttempt = 0
+    private var startPhase = false
+    private var startScanAttempted = false
+    private var scannedThisRound = false
     private var lastStatusAt = 0L
-    private val scanGuard = LampScanGuard()
 
     @Volatile
     private var currentScanGeneration = -1
@@ -62,9 +72,22 @@ class LampBleClient(
                 }
                 if (operation.kind == GattQueue.Kind.READ && !ready) {
                     ready = true
+                    connectInFlight = false
                     reconnectAttempt = 0
+                    reconnectMisses = 0
+                    startPhase = false
+                    startScanAttempted = false
+                    scannedThisRound = false
+                    awaitingRememberedScan = false
                     scanGuard.endConnect()
+                    cancelConnectTimeout()
+                    if (!pickerOpen) {
+                        stopScan()
+                    }
                     postState(LampState.Connected)
+                    if (LampPickPolicy.shouldPublishPickList(pickerOpen)) {
+                        postDevices(scanBook.snapshot())
+                    }
                     armWatchdog()
                 }
                 if (operation.kind == GattQueue.Kind.WRITE) {
@@ -79,19 +102,30 @@ class LampBleClient(
     }
 
     private val reconnectRunnable = Runnable {
-        if (stopped) return@Runnable
-        startInternal()
+        if (stopped || pickerOpen || ready || connectInFlight) return@Runnable
+        scannedThisRound = false
+        connectRememberedOrScan()
     }
 
     private val scanTimeoutRunnable = Runnable {
-        if (stopped) return@Runnable
+        if (stopped || ready || pickerOpen) return@Runnable
         stopScan()
-        scheduleReconnect()
+        if (!awaitingRememberedScan) {
+            scheduleReconnect()
+            return@Runnable
+        }
+        awaitingRememberedScan = false
+        onRememberedScanMissed()
     }
 
     private val connectTimeoutRunnable = Runnable {
         if (stopped || ready) return@Runnable
-        onLinkLost()
+        onConnectAttemptFailed()
+    }
+
+    private val connectFailedRetryRunnable = Runnable {
+        if (stopped || ready || pickerOpen) return@Runnable
+        onConnectAttemptFailed()
     }
 
     private val operationTimeoutRunnable = Runnable {
@@ -116,11 +150,7 @@ class LampBleClient(
         }
 
         override fun onScanFailed(errorCode: Int) {
-            handler.post {
-                if (stopped) return@post
-                stopScan()
-                scheduleReconnect()
-            }
+            handler.post { handleScanFailed() }
         }
     }
 
@@ -153,7 +183,7 @@ class LampBleClient(
                 }
                 val service = callbackGatt.getService(LampBleConfig.SERVICE_UUID)
                 if (service == null) {
-                    onLinkLost()
+                    onCharacteristicsMissing()
                     return@post
                 }
                 control = service.getCharacteristic(LampBleConfig.CONTROL_UUID)
@@ -165,14 +195,14 @@ class LampBleClient(
                     notifyChar.properties and BluetoothGattCharacteristic.PROPERTY_READ == 0 ||
                     notifyChar.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY == 0
                 ) {
-                    onLinkLost()
+                    onCharacteristicsMissing()
                     return@post
                 }
                 ccc = notifyChar.getDescriptor(LampBleConfig.CCC_UUID)
                 try {
                     if (ccc != null && callbackGatt.setCharacteristicNotification(notifyChar, true)) {
+                        rememberConnectedDevice(callbackGatt.device)
                         queue.add(GattQueue.Operation.subscribe())
-                        prefs.edit().putString(KEY_ADDRESS, callbackGatt.device.address).apply()
                     } else {
                         onLinkLost()
                     }
@@ -247,22 +277,95 @@ class LampBleClient(
 
     fun start() {
         stopped = false
-        handler.removeCallbacks(reconnectRunnable)
+        pickerOpen = false
+        startPhase = true
+        startScanAttempted = false
+        scannedThisRound = false
+        reconnectMisses = 0
+        reconnectAttempt = 0
+        cancelPendingWork()
         startInternal()
     }
 
     fun stop() {
         stopped = true
-        handler.removeCallbacks(reconnectRunnable)
+        pickerOpen = false
+        startPhase = false
+        startScanAttempted = false
+        scannedThisRound = false
+        awaitingRememberedScan = false
+        connectInFlight = false
+        cancelPendingWork()
         cancelTimeouts()
-        stopScan()
         releaseGatt()
-        ready = false
         reconnectAttempt = 0
+        reconnectMisses = 0
         scanGuard.endConnect()
         postStatus(null)
         postState(LampState.Disconnected)
     }
+
+    fun connect(address: String, name: String) {
+        prefs.rememberLamp(address, name)
+        pickerOpen = false
+        startPhase = true
+        startScanAttempted = false
+        scannedThisRound = false
+        reconnectMisses = 0
+        reconnectAttempt = 0
+        stopped = false
+        cancelPendingWork()
+        awaitingRememberedScan = false
+        connectAddress(address)
+    }
+
+    fun startPickerScan() {
+        if (stopped) stopped = false
+        pickerOpen = true
+        awaitingRememberedScan = false
+        handler.removeCallbacks(reconnectRunnable)
+        // Keep an in-flight remembered connect (and its timeout) so it can still
+        // succeed while the picker is open. Cancel only when nothing is connecting.
+        if (!connectInFlight) {
+            cancelConnectTimeout()
+        } else if (!ready) {
+            scheduleConnectTimeout()
+        }
+        scanBook.clear()
+        postDevices(emptyList())
+        if (!hasBlePermissions(appContext)) {
+            postState(LampState.NeedPermission)
+            return
+        }
+        val btAdapter = adapter
+        if (btAdapter == null || !btAdapter.isEnabled) {
+            postState(LampState.BluetoothOff)
+            return
+        }
+        beginScan(timeoutMs = null)
+        if (!ready) postState(LampState.Scanning)
+    }
+
+    fun stopPickerScan() {
+        pickerOpen = false
+        stopScan()
+        if (stopped || ready) return
+        if (connectInFlight) {
+            scheduleConnectTimeout()
+            return
+        }
+        if (LampPickPolicy.shouldConnectRemembered(prefs.lampAddress)) {
+            scheduleReconnect()
+        } else {
+            postState(LampState.Disconnected)
+        }
+    }
+
+    fun hasRememberedLamp(): Boolean {
+        return LampPickPolicy.shouldConnectRemembered(prefs.lampAddress)
+    }
+
+    fun connectedAddress(): String? = if (ready) prefs.lampAddress else null
 
     fun send(command: LampProtocol.Command): Boolean {
         if (!ready || gatt == null) return false
@@ -278,87 +381,150 @@ class LampBleClient(
 
     private fun startInternal() {
         if (stopped) return
-        cancelTimeouts()
+        cancelConnectTimeout()
         stopScan()
-
         if (!hasBlePermissions(appContext)) {
             postState(LampState.NeedPermission)
             return
         }
-
         val btAdapter = adapter
         if (btAdapter == null || !btAdapter.isEnabled) {
             postState(LampState.BluetoothOff)
             return
         }
-
-        ready = false
-        releaseGatt()
-
-        val lastAddress = prefs.getString(KEY_ADDRESS, null)
-        if (reconnectAttempt == 0 && !lastAddress.isNullOrBlank()) {
-            try {
-                connect(btAdapter.getRemoteDevice(lastAddress))
-                return
-            } catch (_: RuntimeException) {
-                // Fall through to scan.
-            }
+        if (LampPickPolicy.shouldConnectRemembered(prefs.lampAddress)) {
+            connectRememberedOrScan()
+        } else if (allowPick) {
+            startPickerScan()
+            handler.post { onNeedPick() }
+        } else {
+            postState(LampState.Disconnected)
+            handler.post { onNeedPick() }
         }
-        startScan(btAdapter)
     }
 
-    private fun startScan(btAdapter: BluetoothAdapter) {
-        postState(LampState.Scanning)
-        val scanner = btAdapter.bluetoothLeScanner
-        if (scanner == null) {
-            scheduleReconnect()
+    private fun connectRememberedOrScan() {
+        val address = prefs.lampAddress
+        if (!LampPickPolicy.shouldConnectRemembered(address) || address == null) {
+            requestPick()
             return
         }
-        currentScanGeneration = scanGuard.beginScan()
-        val settings = ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-            .build()
-        scanner.startScan(null, settings, scanCallback)
-        handler.removeCallbacks(scanTimeoutRunnable)
-        handler.postDelayed(scanTimeoutRunnable, SCAN_TIMEOUT_MS)
+        connectAddress(address)
     }
 
-    private fun handleScanResult(generation: Int, result: ScanResult) {
-        if (stopped) return
-        val record = result.scanRecord
-        val name = record?.deviceName ?: result.device.name
-        val uuids = record?.serviceUuids?.map { it.uuid }.orEmpty()
-        if (!LampBleConfig.matchesAdvertisement(name, uuids)) return
-        if (!scanGuard.tryAcceptScanResult(generation)) return
-        stopScan()
-        if (stopped) return
-        connect(result.device)
+    private fun connectAddress(address: String) {
+        if (!hasBlePermissions(appContext)) {
+            postState(LampState.NeedPermission)
+            return
+        }
+        val btAdapter = adapter
+        if (btAdapter == null || !btAdapter.isEnabled) {
+            postState(LampState.BluetoothOff)
+            return
+        }
+        try {
+            connectDevice(btAdapter.getRemoteDevice(address))
+        } catch (_: Exception) {
+            onConnectAttemptFailed()
+        }
     }
 
-    private fun connect(device: BluetoothDevice) {
+    private fun connectDevice(device: BluetoothDevice) {
         if (!scanGuard.tryBeginConnect()) return
         stopScan()
+        awaitingRememberedScan = false
         releaseGatt()
+        connectInFlight = true
         postState(LampState.Connecting)
         try {
-            val connectedGatt = device.connectGatt(
+            val created = device.connectGatt(
                 appContext,
                 false,
                 gattCallback,
                 BluetoothDevice.TRANSPORT_LE,
             )
-            gatt = connectedGatt
-            if (connectedGatt == null) {
+            gatt = created
+            if (created == null) {
+                connectInFlight = false
                 scanGuard.endConnect()
-                onLinkLost()
+                onConnectAttemptFailed()
                 return
             }
-            handler.removeCallbacks(connectTimeoutRunnable)
-            handler.postDelayed(connectTimeoutRunnable, CONNECT_TIMEOUT_MS)
+            scheduleConnectTimeout()
         } catch (_: RuntimeException) {
+            connectInFlight = false
             scanGuard.endConnect()
-            onLinkLost()
+            onConnectAttemptFailed()
         }
+    }
+
+    private fun scanForRemembered() {
+        if (stopped || ready || pickerOpen) return
+        awaitingRememberedScan = true
+        postState(LampState.Scanning)
+        beginScan(timeoutMs = LampPickPolicy.START_SCAN_TIMEOUT_MS)
+    }
+
+    private fun beginScan(timeoutMs: Long?) {
+        val scanner = adapter?.bluetoothLeScanner
+        if (scanner == null) {
+            if (pickerOpen) {
+                postState(LampState.BluetoothOff)
+                return
+            }
+            if (awaitingRememberedScan) {
+                awaitingRememberedScan = false
+                onRememberedScanMissed()
+            } else {
+                scheduleReconnect()
+            }
+            return
+        }
+        stopScan()
+        currentScanGeneration = scanGuard.beginScan()
+        val settings = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .build()
+        scanner.startScan(null, settings, scanCallback)
+        if (timeoutMs != null) {
+            handler.removeCallbacks(scanTimeoutRunnable)
+            handler.postDelayed(scanTimeoutRunnable, timeoutMs)
+        }
+    }
+
+    private fun handleScanResult(generation: Int, result: ScanResult) {
+        if (stopped || generation != currentScanGeneration) return
+        val name = result.device.name ?: result.scanRecord?.deviceName
+        val upsert = scanBook.upsertDetailed(result.device.address, name)
+        if (upsert.changed) {
+            postDevices(upsert.items)
+        }
+        if (!LampPickPolicy.shouldAutoConnectOnScan(
+                pickerOpen = pickerOpen,
+                connected = ready,
+                connectInFlight = connectInFlight,
+                rememberedAddress = prefs.lampAddress,
+                scannedAddress = result.device.address,
+            )
+        ) {
+            return
+        }
+        if (!scanGuard.tryAcceptScanResult(generation)) return
+        awaitingRememberedScan = false
+        stopScan()
+        connectDevice(result.device)
+    }
+
+    private fun handleScanFailed() {
+        if (stopped) return
+        stopScan()
+        if (pickerOpen || ready) return
+        if (awaitingRememberedScan) {
+            awaitingRememberedScan = false
+            onRememberedScanMissed()
+            return
+        }
+        scheduleReconnect()
     }
 
     private fun startOperation(operation: GattQueue.Operation) {
@@ -465,6 +631,81 @@ class LampBleClient(
         queue.complete(active, success)
     }
 
+    private fun rememberConnectedDevice(device: BluetoothDevice) {
+        val address = device.address ?: return
+        val name = device.name?.trim().orEmpty().ifEmpty { prefs.lampName.orEmpty() }
+        if (name.isNotEmpty()) {
+            prefs.rememberLamp(address, name)
+        } else {
+            prefs.lampAddress = address
+        }
+    }
+
+    private fun onRememberedScanMissed() {
+        if (stopped || ready || pickerOpen) return
+        if (startPhase &&
+            LampPickPolicy.shouldAskPickAfterStartScan(foundRemembered = false)
+        ) {
+            requestPick()
+            return
+        }
+        noteReconnectMiss()
+    }
+
+    private fun onConnectAttemptFailed() {
+        if (stopped) return
+        cancelConnectTimeout()
+        connectInFlight = false
+        scanGuard.endConnect()
+        releaseGatt()
+        if (pickerOpen || ready) return
+        if (!LampPickPolicy.shouldConnectRemembered(prefs.lampAddress)) {
+            requestPick()
+            return
+        }
+        if (startPhase) {
+            if (startScanAttempted) {
+                requestPick()
+                return
+            }
+            startScanAttempted = true
+            scanForRemembered()
+            return
+        }
+        if (scannedThisRound) {
+            noteReconnectMiss()
+            return
+        }
+        scannedThisRound = true
+        scanForRemembered()
+    }
+
+    private fun noteReconnectMiss() {
+        reconnectMisses++
+        if (LampPickPolicy.shouldAskPickAfterReconnectMisses(reconnectMisses)) {
+            requestPick()
+            return
+        }
+        scheduleReconnect()
+    }
+
+    private fun requestPick() {
+        if (stopped || ready) return
+        startPhase = false
+        if (!allowPick) {
+            if (LampPickPolicy.shouldConnectRemembered(prefs.lampAddress)) {
+                reconnectMisses = 0
+                scheduleReconnect()
+            } else {
+                postState(LampState.Disconnected)
+            }
+            handler.post { onNeedPick() }
+            return
+        }
+        startPickerScan()
+        handler.post { onNeedPick() }
+    }
+
     private fun stopScan() {
         handler.removeCallbacks(scanTimeoutRunnable)
         scanGuard.invalidateScan()
@@ -473,6 +714,46 @@ class LampBleClient(
             adapter?.bluetoothLeScanner?.stopScan(scanCallback)
         } catch (_: Exception) {
         }
+    }
+
+    private fun scheduleConnectTimeout() {
+        handler.removeCallbacks(connectTimeoutRunnable)
+        handler.postDelayed(connectTimeoutRunnable, CONNECT_TIMEOUT_MS)
+    }
+
+    private fun cancelConnectTimeout() {
+        handler.removeCallbacks(connectTimeoutRunnable)
+    }
+
+    private fun cancelPendingWork() {
+        handler.removeCallbacks(reconnectRunnable)
+        handler.removeCallbacks(connectFailedRetryRunnable)
+        cancelConnectTimeout()
+        stopScan()
+    }
+
+    private fun cancelTimeouts() {
+        handler.removeCallbacks(connectTimeoutRunnable)
+        handler.removeCallbacks(operationTimeoutRunnable)
+        handler.removeCallbacks(watchdogRunnable)
+        handler.removeCallbacks(scanTimeoutRunnable)
+        handler.removeCallbacks(connectFailedRetryRunnable)
+    }
+
+    private fun onCharacteristicsMissing() {
+        if (stopped) return
+        cancelConnectTimeout()
+        connectInFlight = false
+        scanGuard.endConnect()
+        releaseGatt()
+        // Keep remembered address/name so the same lamp can be retried.
+        postState(LampState.ConnectFailed)
+        if (LampPickPolicy.shouldPublishPickList(pickerOpen)) {
+            postDevices(scanBook.snapshot())
+            return
+        }
+        handler.removeCallbacks(connectFailedRetryRunnable)
+        handler.postDelayed(connectFailedRetryRunnable, CONNECT_FAIL_VISIBLE_MS)
     }
 
     private fun releaseGatt() {
@@ -492,15 +773,31 @@ class LampBleClient(
 
     private fun onLinkLost() {
         if (stopped) return
+        val wasReady = ready
         cancelTimeouts()
         releaseGatt()
+        connectInFlight = false
         scanGuard.endConnect()
         postStatus(null)
-        scheduleReconnect()
+        if (LampPickPolicy.shouldPublishPickList(pickerOpen)) {
+            postState(LampState.Disconnected)
+            postDevices(scanBook.snapshot())
+            return
+        }
+        if (wasReady) {
+            startPhase = false
+            scheduleReconnect()
+            return
+        }
+        onConnectAttemptFailed()
     }
 
     private fun scheduleReconnect() {
-        if (stopped) return
+        if (stopped || pickerOpen || ready || connectInFlight) return
+        if (!LampPickPolicy.shouldConnectRemembered(prefs.lampAddress)) {
+            requestPick()
+            return
+        }
         postState(LampState.Reconnecting)
         val delayMs = when (reconnectAttempt) {
             0 -> 2000L
@@ -518,18 +815,15 @@ class LampBleClient(
         handler.postDelayed(watchdogRunnable, WATCHDOG_MS)
     }
 
-    private fun cancelTimeouts() {
-        handler.removeCallbacks(connectTimeoutRunnable)
-        handler.removeCallbacks(operationTimeoutRunnable)
-        handler.removeCallbacks(watchdogRunnable)
-        handler.removeCallbacks(scanTimeoutRunnable)
-    }
-
     private fun postState(state: LampState) {
         handler.post {
             if (stopped && state != LampState.Disconnected) return@post
             onState(state)
         }
+    }
+
+    private fun postDevices(items: List<LampScanItem>) {
+        handler.post { onDevices(items) }
     }
 
     private fun postStatus(status: LampProtocol.Status?) {
@@ -538,10 +832,8 @@ class LampBleClient(
     }
 
     companion object {
-        private const val PREFS_BIKE = "bike"
-        private const val KEY_ADDRESS = "address"
-        private const val SCAN_TIMEOUT_MS = 12_000L
         private const val CONNECT_TIMEOUT_MS = 18_000L
+        private const val CONNECT_FAIL_VISIBLE_MS = 2_000L
         private const val OPERATION_TIMEOUT_MS = 6_000L
         private const val WATCHDOG_MS = 3_000L
 

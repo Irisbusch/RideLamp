@@ -20,11 +20,21 @@ class LampDebugActivity : AppCompatActivity() {
         setContentView(binding.root)
         applySystemInsets()
 
+        val prefs = RidePrefs(this)
         lampClient = LampBleClient(
             this,
+            prefs,
             onState = { state ->
                 runOnUiThread { binding.tvLampState.text = labelFor(state) }
             },
+            onNeedPick = {
+                runOnUiThread {
+                    if (!lampClient.hasRememberedLamp()) {
+                        binding.tvLampState.text = getString(R.string.lamp_debug_need_pick)
+                    }
+                }
+            },
+            allowPick = false,
             onStatus = { status ->
                 runOnUiThread { binding.tvLampStatusDetail.text = statusText(status) }
             },
@@ -43,10 +53,12 @@ class LampDebugActivity : AppCompatActivity() {
         bindCommand(binding.btnRed2, LampProtocol.Command.RED2)
         bindCommand(binding.btnRed0, LampProtocol.Command.RED0)
 
-        if (LampBleClient.hasBlePermissions(this)) {
-            lampClient.start()
-        } else {
+        if (!LampBleClient.hasBlePermissions(this)) {
             binding.tvLampState.text = getString(R.string.lamp_need_permission)
+        } else if (!lampClient.hasRememberedLamp()) {
+            binding.tvLampState.text = getString(R.string.lamp_debug_need_pick)
+        } else {
+            lampClient.start()
         }
     }
 
@@ -96,6 +108,7 @@ class LampDebugActivity : AppCompatActivity() {
             LampState.Connected -> getString(R.string.lamp_connected)
             LampState.Reconnecting -> getString(R.string.lamp_reconnecting)
             LampState.Disconnected -> getString(R.string.lamp_disconnected)
+            LampState.ConnectFailed -> getString(R.string.lamp_connect_failed)
         }
     }
 
