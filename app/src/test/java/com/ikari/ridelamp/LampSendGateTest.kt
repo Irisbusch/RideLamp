@@ -14,27 +14,48 @@ class LampSendGateTest {
 
     @Test
     fun sameStop_doesNotResend() {
-        gate.shouldSend(0, LampProtocol.Command.STOP)
+        gate.markSent(0, LampProtocol.Command.STOP)
         assertFalse(gate.shouldSend(5_000, LampProtocol.Command.STOP))
     }
 
     @Test
     fun commandChange_sendsImmediately() {
-        gate.shouldSend(0, LampProtocol.Command.LEFT)
+        gate.markSent(0, LampProtocol.Command.LEFT)
         assertTrue(gate.shouldSend(100, LampProtocol.Command.RIGHT))
+        gate.markSent(100, LampProtocol.Command.RIGHT)
         assertTrue(gate.shouldSend(200, LampProtocol.Command.STOP))
     }
 
     @Test
     fun sameTurn_resendsBeforeFirmwareTimeout() {
-        gate.shouldSend(0, LampProtocol.Command.LEFT)
+        gate.markSent(0, LampProtocol.Command.LEFT)
         assertFalse(gate.shouldSend(10_000, LampProtocol.Command.LEFT))
         assertTrue(gate.shouldSend(25_000, LampProtocol.Command.LEFT))
     }
 
     @Test
     fun force_bypassesThrottle() {
-        gate.shouldSend(0, LampProtocol.Command.LEFT)
+        gate.markSent(0, LampProtocol.Command.LEFT)
         assertTrue(gate.shouldSend(100, LampProtocol.Command.STOP, force = true))
+    }
+
+    @Test
+    fun unackedTurn_canRetryImmediately() {
+        assertTrue(gate.shouldSend(0, LampProtocol.Command.LEFT))
+        assertTrue(gate.shouldSend(100, LampProtocol.Command.LEFT))
+    }
+
+    @Test
+    fun unackedStop_canRetryImmediately() {
+        assertTrue(gate.shouldSend(0, LampProtocol.Command.STOP))
+        assertTrue(gate.shouldSend(100, LampProtocol.Command.STOP))
+    }
+
+    @Test
+    fun ackedTurn_isSuppressedUntilRefresh() {
+        assertTrue(gate.shouldSend(0, LampProtocol.Command.LEFT))
+        gate.markSent(0, LampProtocol.Command.LEFT)
+        assertFalse(gate.shouldSend(10_000, LampProtocol.Command.LEFT))
+        assertTrue(gate.shouldSend(25_000, LampProtocol.Command.LEFT))
     }
 }

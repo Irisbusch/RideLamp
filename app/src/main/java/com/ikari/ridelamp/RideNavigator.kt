@@ -141,8 +141,9 @@ class RideNavigator(
         val command = LampTurnMapper.commandFor(amapIconType, arrived)
         val now = SystemClock.elapsedRealtime()
         if (!sendGate.shouldSend(now, command, force)) return
+        if (!client.send(command)) return
+        sendGate.markSent(now, command)
         Log.d(TAG, "${command.name} ${LampProtocol.toHex(command.bytes())}")
-        client.send(command)
     }
 
     fun currentPath(): AMapNaviPath? = navi?.naviPath

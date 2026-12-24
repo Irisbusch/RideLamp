@@ -43,7 +43,10 @@ class LampBleClient(
     private var ready = false
     private var reconnectAttempt = 0
     private var lastStatusAt = 0L
-    private var scanGeneration = 0
+    private val scanGuard = LampScanGuard()
+
+    @Volatile
+    private var currentScanGeneration = -1
 
     private lateinit var queue: GattQueue
 
@@ -60,6 +63,7 @@ class LampBleClient(
                 if (operation.kind == GattQueue.Kind.READ && !ready) {
                     ready = true
                     reconnectAttempt = 0
+                    scanGuard.endConnect()
                     postState(LampState.Connected)
                     armWatchdog()
                 }
@@ -107,20 +111,16 @@ class LampBleClient(
 
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
-            if (stopped) return
-            val record = result.scanRecord
-            val name = record?.deviceName ?: result.device.name
-            val uuids = record?.serviceUuids?.map { it.uuid }.orEmpty()
-            if (!LampBleConfig.matchesAdvertisement(name, uuids)) return
-            stopScan()
-            if (stopped) return
-            connect(result.device)
+            val generation = currentScanGeneration
+            handler.post { handleScanResult(generation, result) }
         }
 
         override fun onScanFailed(errorCode: Int) {
-            if (stopped) return
-            stopScan()
-            scheduleReconnect()
+            handler.post {
+                if (stopped) return@post
+                stopScan()
+                scheduleReconnect()
+            }
         }
     }
 
@@ -259,6 +259,7 @@ class LampBleClient(
         releaseGatt()
         ready = false
         reconnectAttempt = 0
+        scanGuard.endConnect()
         postStatus(null)
         postState(LampState.Disconnected)
     }
@@ -313,8 +314,7 @@ class LampBleClient(
             scheduleReconnect()
             return
         }
-        val generation = scanGeneration + 1
-        scanGeneration = generation
+        currentScanGeneration = scanGuard.beginScan()
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .build()
@@ -323,7 +323,20 @@ class LampBleClient(
         handler.postDelayed(scanTimeoutRunnable, SCAN_TIMEOUT_MS)
     }
 
+    private fun handleScanResult(generation: Int, result: ScanResult) {
+        if (stopped) return
+        val record = result.scanRecord
+        val name = record?.deviceName ?: result.device.name
+        val uuids = record?.serviceUuids?.map { it.uuid }.orEmpty()
+        if (!LampBleConfig.matchesAdvertisement(name, uuids)) return
+        if (!scanGuard.tryAcceptScanResult(generation)) return
+        stopScan()
+        if (stopped) return
+        connect(result.device)
+    }
+
     private fun connect(device: BluetoothDevice) {
+        if (!scanGuard.tryBeginConnect()) return
         stopScan()
         releaseGatt()
         postState(LampState.Connecting)
@@ -336,12 +349,14 @@ class LampBleClient(
             )
             gatt = connectedGatt
             if (connectedGatt == null) {
+                scanGuard.endConnect()
                 onLinkLost()
                 return
             }
             handler.removeCallbacks(connectTimeoutRunnable)
             handler.postDelayed(connectTimeoutRunnable, CONNECT_TIMEOUT_MS)
         } catch (_: RuntimeException) {
+            scanGuard.endConnect()
             onLinkLost()
         }
     }
@@ -452,7 +467,8 @@ class LampBleClient(
 
     private fun stopScan() {
         handler.removeCallbacks(scanTimeoutRunnable)
-        scanGeneration++
+        scanGuard.invalidateScan()
+        currentScanGeneration = -1
         try {
             adapter?.bluetoothLeScanner?.stopScan(scanCallback)
         } catch (_: Exception) {
@@ -478,6 +494,7 @@ class LampBleClient(
         if (stopped) return
         cancelTimeouts()
         releaseGatt()
+        scanGuard.endConnect()
         postStatus(null)
         scheduleReconnect()
     }

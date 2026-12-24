@@ -11,22 +11,15 @@ class LampSendGate(
         command: LampProtocol.Command,
         force: Boolean = false,
     ): Boolean {
-        if (force) {
-            remember(nowMs, command)
-            return true
-        }
-        if (lastCommand == null || lastCommand != command) {
-            remember(nowMs, command)
-            return true
-        }
+        if (force) return true
+        if (lastCommand == null || lastCommand != command) return true
         if (isTurn(command) && lastSentAt >= 0 && nowMs - lastSentAt >= turnRefreshMs) {
-            remember(nowMs, command)
             return true
         }
         return false
     }
 
-    private fun remember(nowMs: Long, command: LampProtocol.Command) {
+    fun markSent(nowMs: Long, command: LampProtocol.Command) {
         lastCommand = command
         lastSentAt = nowMs
     }
