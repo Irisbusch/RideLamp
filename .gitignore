@@ -18,3 +18,4 @@ app/build/
 *.class
 *.log
 *.hprof
+.apk_inspect/

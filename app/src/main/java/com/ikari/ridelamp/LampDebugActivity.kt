@@ -24,7 +24,9 @@ class LampDebugActivity : AppCompatActivity() {
         lampClient = LampBleClient(
             this,
             prefs,
-            onState = { state -> runOnUiThread { binding.tvLampState.text = labelFor(state) } },
+            onState = { state ->
+                runOnUiThread { binding.tvLampState.text = labelFor(state) }
+            },
             onNeedPick = {
                 runOnUiThread {
                     if (!lampClient.hasRememberedLamp()) {
@@ -33,17 +35,23 @@ class LampDebugActivity : AppCompatActivity() {
                 }
             },
             allowPick = false,
+            onStatus = { status ->
+                runOnUiThread { binding.tvLampStatusDetail.text = statusText(status) }
+            },
         )
 
         binding.btnBack.setOnClickListener { finish() }
-        binding.btnLeft.setOnClickListener { sendGuidance(amapIcon = 2, meters = 100, label = "左转") }
-        binding.btnRight.setOnClickListener { sendGuidance(amapIcon = 3, meters = 100, label = "右转") }
-        binding.btnStraight.setOnClickListener { sendGuidance(amapIcon = 9, meters = 100, label = "直行") }
-        binding.btnArrive.setOnClickListener {
-            val bytes = LampProtocol.arrivedPacket()
-            lampClient.write(bytes)
-            binding.tvLastHex.text = getString(R.string.lamp_debug_hex_fmt, "到达", LampProtocol.toHex(bytes))
-        }
+        bindCommand(binding.btnOn, LampProtocol.Command.ON)
+        bindCommand(binding.btnOff, LampProtocol.Command.OFF)
+        bindCommand(binding.btnLeft, LampProtocol.Command.LEFT)
+        bindCommand(binding.btnRight, LampProtocol.Command.RIGHT)
+        bindCommand(binding.btnHazard, LampProtocol.Command.HAZARD)
+        bindCommand(binding.btnStop, LampProtocol.Command.STOP)
+        bindCommand(binding.btnLight1, LampProtocol.Command.LIGHT1)
+        bindCommand(binding.btnLight0, LampProtocol.Command.LIGHT0)
+        bindCommand(binding.btnRed1, LampProtocol.Command.RED1)
+        bindCommand(binding.btnRed2, LampProtocol.Command.RED2)
+        bindCommand(binding.btnRed0, LampProtocol.Command.RED0)
 
         if (!LampBleClient.hasBlePermissions(this)) {
             binding.tvLampState.text = getString(R.string.lamp_need_permission)
@@ -52,6 +60,27 @@ class LampDebugActivity : AppCompatActivity() {
         } else {
             lampClient.start()
         }
+    }
+
+    private fun bindCommand(
+        button: android.view.View,
+        command: LampProtocol.Command,
+    ) {
+        button.setOnClickListener {
+            val sent = lampClient.send(command)
+            val hex = LampProtocol.toHex(command.bytes())
+            binding.tvLastHex.text = if (sent) {
+                getString(R.string.lamp_debug_hex_fmt, command.label, hex)
+            } else {
+                getString(R.string.lamp_debug_not_ready)
+            }
+        }
+    }
+
+    private fun statusText(status: LampProtocol.Status?): String {
+        if (status == null) return getString(R.string.lamp_debug_status_idle)
+        val head = if (status.head) "开启" else "关闭"
+        return "主灯 $head · 尾灯 ${status.redLabel()} · 转向 ${status.turnLabel()}"
     }
 
     private fun applySystemInsets() {
@@ -68,12 +97,6 @@ class LampDebugActivity : AppCompatActivity() {
             )
             insets
         }
-    }
-
-    private fun sendGuidance(amapIcon: Int, meters: Int, label: String) {
-        val bytes = LampProtocol.guidance(amapIcon, meters)
-        lampClient.write(bytes)
-        binding.tvLastHex.text = getString(R.string.lamp_debug_hex_fmt, label, LampProtocol.toHex(bytes))
     }
 
     private fun labelFor(state: LampState): String {

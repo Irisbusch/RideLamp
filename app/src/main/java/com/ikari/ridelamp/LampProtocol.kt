@@ -1,45 +1,70 @@
 package com.ikari.ridelamp
 
+import java.nio.charset.StandardCharsets
+import java.util.regex.Pattern
+
 /**
- * 4-byte lamp packet (big-endian meters):
- * [0] lamp icon: 1左 2右 3直行 4到达 5掉头 6其他
- * [1..2] meters 0..65535
- * [3] flags: bit0=active(1), bit1=arrived
+ * BikeFront ASCII lamp protocol, matching 骑行灯控 1.0.0.
  *
- * AMap iconType → lamp icon via [iconForTurn].
+ * Control writes the command name as US-ASCII (`ON`, `LEFT`, …).
+ * Status notifications/reads are 11-byte strings: `C0 L0 R0 M0`.
  */
 object LampProtocol {
-    fun iconForTurn(type: Int): Int {
-        return when (type) {
-            2, 4, 6 -> 1
-            3, 5, 7 -> 2
-            9 -> 3
-            16 -> 4
-            8, 13 -> 5
-            else -> 6
+    private val STATUS_PATTERN: Pattern = Pattern.compile("C([01]) L([01]) R([01]) M([012])")
+
+    enum class Command(val label: String) {
+        ON("一键开灯"),
+        OFF("全部关灯"),
+        LEFT("左转"),
+        RIGHT("右转"),
+        HAZARD("双闪"),
+        STOP("取消转向"),
+        LIGHT1("主灯开启"),
+        LIGHT0("主灯关闭"),
+        RED1("尾灯常亮"),
+        RED2("尾灯闪烁"),
+        RED0("尾灯关闭");
+
+        fun bytes(): ByteArray = name.toByteArray(StandardCharsets.US_ASCII)
+    }
+
+    data class Status(
+        val head: Boolean,
+        val left: Boolean,
+        val right: Boolean,
+        val red: Int,
+    ) {
+        fun turnLabel(): String {
+            return when {
+                left && right -> "双闪"
+                left -> "左转"
+                right -> "右转"
+                else -> "未转向"
+            }
+        }
+
+        fun redLabel(): String {
+            return when (red) {
+                1 -> "常亮"
+                2 -> "闪烁"
+                else -> "关闭"
+            }
         }
     }
 
-    fun packet(iconType: Int, meters: Int, arrived: Boolean): ByteArray {
-        val m = meters.coerceIn(0, 65535)
-        val flags = (if (arrived) 2 else 0) or 1
-        return byteArrayOf(
-            iconForTurn(iconType).toByte(),
-            (m shr 8).toByte(),
-            (m and 0xFF).toByte(),
-            flags.toByte()
+    fun parse(bytes: ByteArray?): Status? {
+        if (bytes == null || bytes.size != 11) return null
+        val matcher = STATUS_PATTERN.matcher(String(bytes, StandardCharsets.US_ASCII))
+        if (!matcher.matches()) return null
+        return Status(
+            head = matcher.group(1) == "1",
+            left = matcher.group(2) == "1",
+            right = matcher.group(3) == "1",
+            red = matcher.group(4)!!.toInt(),
         )
     }
 
     fun toHex(bytes: ByteArray): String {
         return bytes.joinToString(" ") { "%02X".format(it) }
-    }
-
-    fun guidance(amapIconType: Int, meters: Int): ByteArray {
-        return packet(amapIconType, meters, arrived = false)
-    }
-
-    fun arrivedPacket(meters: Int = 0): ByteArray {
-        return packet(16, meters, arrived = true)
     }
 }
