@@ -1,97 +1,171 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/bg"
     android:clipToPadding="false"
-    android:orientation="vertical"
-    android:paddingStart="@dimen/screen_padding"
-    android:paddingEnd="@dimen/screen_padding">
+    android:fillViewport="true">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingBottom="20dp">
+        android:orientation="vertical"
+        android:paddingStart="@dimen/screen_padding"
+        android:paddingEnd="@dimen/screen_padding"
+        android:paddingBottom="24dp">
 
-        <ImageButton
-            android:id="@+id/btn_back"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/settings_back"
-            android:padding="10dp"
-            android:rotation="180"
-            android:src="@drawable/ic_chevron"
-            app:tint="@color/text_primary" />
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingBottom="20dp">
+
+            <ImageButton
+                android:id="@+id/btn_back"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/settings_back"
+                android:padding="10dp"
+                android:rotation="180"
+                android:src="@drawable/ic_chevron"
+                app:tint="@color/text_primary" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:fontFamily="sans-serif-medium"
+                android:text="@string/lamp_debug_title"
+                android:textColor="@color/text_primary"
+                android:textSize="22sp" />
+        </LinearLayout>
 
         <TextView
-            android:layout_width="wrap_content"
+            android:id="@+id/tv_lamp_state"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:fontFamily="sans-serif-medium"
-            android:text="@string/lamp_debug_title"
-            android:textColor="@color/text_primary"
-            android:textSize="22sp" />
+            android:background="@drawable/bg_grouped"
+            android:padding="16dp"
+            android:text="@string/lamp_disconnected"
+            android:textColor="@color/text_secondary"
+            android:textSize="14sp" />
+
+        <TextView
+            android:id="@+id/tv_lamp_status_detail"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_grouped"
+            android:padding="16dp"
+            android:text="@string/lamp_debug_status_idle"
+            android:textColor="@color/text_secondary"
+            android:textSize="14sp" />
+
+        <TextView
+            android:id="@+id/tv_last_hex"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_grouped"
+            android:fontFamily="monospace"
+            android:padding="16dp"
+            android:text="@string/lamp_debug_hex_idle"
+            android:textColor="@color/lime"
+            android:textSize="14sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_on"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:text="@string/lamp_debug_on"
+            android:textColor="@color/on_lime"
+            app:backgroundTint="@color/lime"
+            app:cornerRadius="@dimen/button_radius"
+            app:elevation="0dp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_off"
+            style="@style/Widget.RideLamp.Button.Gray"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="@string/lamp_debug_off"
+            android:textColor="@color/ios_red" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_left"
+            style="@style/Widget.RideLamp.Button.Gray"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="@string/lamp_debug_left" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_right"
+            style="@style/Widget.RideLamp.Button.Gray"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="@string/lamp_debug_right" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_hazard"
+            style="@style/Widget.RideLamp.Button.Gray"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="@string/lamp_debug_hazard" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_stop"
+            style="@style/Widget.RideLamp.Button.Gray"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="@string/lamp_debug_stop" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_light1"
+            style="@style/Widget.RideLamp.Button.Gray"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="@string/lamp_debug_light1" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_light0"
+            style="@style/Widget.RideLamp.Button.Gray"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="@string/lamp_debug_light0" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_red1"
+            style="@style/Widget.RideLamp.Button.Gray"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="@string/lamp_debug_red1" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_red2"
+            style="@style/Widget.RideLamp.Button.Gray"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="@string/lamp_debug_red2" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_red0"
+            style="@style/Widget.RideLamp.Button.Gray"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="@string/lamp_debug_red0" />
     </LinearLayout>
-
-    <TextView
-        android:id="@+id/tv_lamp_state"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="@drawable/bg_grouped"
-        android:padding="16dp"
-        android:text="@string/lamp_disconnected"
-        android:textColor="@color/text_secondary"
-        android:textSize="14sp" />
-
-    <TextView
-        android:id="@+id/tv_last_hex"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:background="@drawable/bg_grouped"
-        android:fontFamily="monospace"
-        android:padding="16dp"
-        android:text="@string/lamp_debug_hex_idle"
-        android:textColor="@color/lime"
-        android:textSize="14sp" />
-
-    <com.google.android.material.button.MaterialButton
-        android:id="@+id/btn_left"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="20dp"
-        android:text="@string/lamp_debug_left"
-        android:textColor="@color/on_lime"
-        app:backgroundTint="@color/lime"
-        app:cornerRadius="@dimen/button_radius"
-        app:elevation="0dp" />
-
-    <com.google.android.material.button.MaterialButton
-        android:id="@+id/btn_right"
-        style="@style/Widget.RideLamp.Button.Gray"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:text="@string/lamp_debug_right" />
-
-    <com.google.android.material.button.MaterialButton
-        android:id="@+id/btn_straight"
-        style="@style/Widget.RideLamp.Button.Gray"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:text="@string/lamp_debug_straight" />
-
-    <com.google.android.material.button.MaterialButton
-        android:id="@+id/btn_arrive"
-        style="@style/Widget.RideLamp.Button.Gray"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:text="@string/lamp_debug_arrive"
-        android:textColor="@color/ios_red" />
-</LinearLayout>
+</ScrollView>

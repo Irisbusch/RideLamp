@@ -8,36 +8,33 @@ class LampSendGateTest {
     private val gate = LampSendGate()
 
     @Test
-    fun firstUpdate_sends() {
-        assertTrue(gate.shouldSend(0, LampSendGate.Candidate(2, 100, false)))
+    fun firstCommand_sends() {
+        assertTrue(gate.shouldSend(0, LampProtocol.Command.LEFT))
     }
 
     @Test
-    fun sameIcon_smallDistance_withinOneSecond_drops() {
-        gate.shouldSend(0, LampSendGate.Candidate(2, 100, false))
-        assertFalse(gate.shouldSend(500, LampSendGate.Candidate(2, 105, false)))
+    fun sameStop_doesNotResend() {
+        gate.shouldSend(0, LampProtocol.Command.STOP)
+        assertFalse(gate.shouldSend(5_000, LampProtocol.Command.STOP))
     }
 
     @Test
-    fun sameIcon_largeDistance_afterOneSecond_sends() {
-        gate.shouldSend(0, LampSendGate.Candidate(2, 100, false))
-        assertTrue(gate.shouldSend(1000, LampSendGate.Candidate(2, 120, false)))
+    fun commandChange_sendsImmediately() {
+        gate.shouldSend(0, LampProtocol.Command.LEFT)
+        assertTrue(gate.shouldSend(100, LampProtocol.Command.RIGHT))
+        assertTrue(gate.shouldSend(200, LampProtocol.Command.STOP))
     }
 
     @Test
-    fun iconChange_sendsImmediately() {
-        gate.shouldSend(0, LampSendGate.Candidate(2, 100, false))
-        assertTrue(gate.shouldSend(100, LampSendGate.Candidate(3, 100, false)))
+    fun sameTurn_resendsBeforeFirmwareTimeout() {
+        gate.shouldSend(0, LampProtocol.Command.LEFT)
+        assertFalse(gate.shouldSend(10_000, LampProtocol.Command.LEFT))
+        assertTrue(gate.shouldSend(25_000, LampProtocol.Command.LEFT))
     }
 
     @Test
-    fun forceArrived_bypassesThrottle() {
-        gate.shouldSend(0, LampSendGate.Candidate(2, 100, false))
-        assertTrue(
-            gate.shouldSend(
-                100,
-                LampSendGate.Candidate(16, 0, arrived = true, force = true)
-            )
-        )
+    fun force_bypassesThrottle() {
+        gate.shouldSend(0, LampProtocol.Command.LEFT)
+        assertTrue(gate.shouldSend(100, LampProtocol.Command.STOP, force = true))
     }
 }

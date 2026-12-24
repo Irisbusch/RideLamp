@@ -6,23 +6,28 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 
 class LampBleClient(
     context: Context,
     private val onState: (LampState) -> Unit,
+    private val onStatus: ((LampProtocol.Status?) -> Unit)? = null,
 ) {
     private val appContext = context.applicationContext
     private val handler = Handler(Looper.getMainLooper())
+    private val prefs = appContext.getSharedPreferences(PREFS_BIKE, Context.MODE_PRIVATE)
 
     private val bluetoothManager: BluetoothManager? =
         appContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -32,13 +37,42 @@ class LampBleClient(
     private var stopped = true
 
     private var gatt: BluetoothGatt? = null
-    private var writeChar: BluetoothGattCharacteristic? = null
-    private var connected = false
+    private var control: BluetoothGattCharacteristic? = null
+    private var statusChar: BluetoothGattCharacteristic? = null
+    private var ccc: BluetoothGattDescriptor? = null
+    private var ready = false
     private var reconnectAttempt = 0
+    private var lastStatusAt = 0L
+    private var scanGeneration = 0
 
-    /** GATT instance generation; disconnect callbacks for an older gen are ignored after intentional release. */
-    private var gattGeneration = 0
-    private var ignoreDisconnectGeneration = -1
+    private lateinit var queue: GattQueue
+
+    init {
+        queue = GattQueue(object : GattQueue.Listener {
+            override fun start(operation: GattQueue.Operation) {
+                startOperation(operation)
+            }
+
+            override fun succeeded(operation: GattQueue.Operation) {
+                if (operation.kind == GattQueue.Kind.SUBSCRIBE) {
+                    queue.add(GattQueue.Operation.read())
+                }
+                if (operation.kind == GattQueue.Kind.READ && !ready) {
+                    ready = true
+                    reconnectAttempt = 0
+                    postState(LampState.Connected)
+                    armWatchdog()
+                }
+                if (operation.kind == GattQueue.Kind.WRITE) {
+                    queue.add(GattQueue.Operation.read())
+                }
+            }
+
+            override fun failed(operation: GattQueue.Operation) {
+                onLinkLost()
+            }
+        })
+    }
 
     private val reconnectRunnable = Runnable {
         if (stopped) return@Runnable
@@ -52,30 +86,35 @@ class LampBleClient(
     }
 
     private val connectTimeoutRunnable = Runnable {
-        if (stopped || connected) return@Runnable
+        if (stopped || ready) return@Runnable
         onLinkLost()
+    }
+
+    private val operationTimeoutRunnable = Runnable {
+        val active = queue.active() ?: return@Runnable
+        queue.complete(active, false)
+    }
+
+    private val watchdogRunnable = object : Runnable {
+        override fun run() {
+            if (!ready || stopped) return
+            if (SystemClock.elapsedRealtime() - lastStatusAt > WATCHDOG_MS) {
+                queue.add(GattQueue.Operation.read())
+            }
+            handler.postDelayed(this, WATCHDOG_MS)
+        }
     }
 
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             if (stopped) return
-            val name = result.device.name ?: result.scanRecord?.deviceName
-            if (name?.startsWith(LampBleConfig.DEVICE_NAME_PREFIX, ignoreCase = true) != true) {
-                return
-            }
+            val record = result.scanRecord
+            val name = record?.deviceName ?: result.device.name
+            val uuids = record?.serviceUuids?.map { it.uuid }.orEmpty()
+            if (!LampBleConfig.matchesAdvertisement(name, uuids)) return
             stopScan()
             if (stopped) return
-            postState(LampState.Connecting)
-            releaseGatt(suppressDisconnectCallback = true)
-            if (stopped) return
-            gattGeneration++
-            gatt = result.device.connectGatt(
-                appContext,
-                false,
-                gattCallback,
-                BluetoothDevice.TRANSPORT_LE,
-            )
-            scheduleConnectTimeout()
+            connect(result.device)
         }
 
         override fun onScanFailed(errorCode: Int) {
@@ -86,40 +125,123 @@ class LampBleClient(
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
-        override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
-            if (stopped) return
-            when (newState) {
-                BluetoothProfile.STATE_CONNECTED -> {
-                    gatt.discoverServices()
+        override fun onConnectionStateChange(callbackGatt: BluetoothGatt, status: Int, newState: Int) {
+            handler.post {
+                if (stopped || callbackGatt != gatt) return@post
+                if (status != BluetoothGatt.GATT_SUCCESS || newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    onLinkLost()
+                    return@post
                 }
-                BluetoothProfile.STATE_DISCONNECTED -> {
-                    if (gattGeneration == ignoreDisconnectGeneration) {
-                        return
+                if (newState == BluetoothProfile.STATE_CONNECTED) {
+                    try {
+                        if (!callbackGatt.discoverServices()) {
+                            onLinkLost()
+                        }
+                    } catch (_: RuntimeException) {
+                        onLinkLost()
                     }
+                }
+            }
+        }
+
+        override fun onServicesDiscovered(callbackGatt: BluetoothGatt, status: Int) {
+            handler.post {
+                if (stopped || callbackGatt != gatt) return@post
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    onLinkLost()
+                    return@post
+                }
+                val service = callbackGatt.getService(LampBleConfig.SERVICE_UUID)
+                if (service == null) {
+                    onLinkLost()
+                    return@post
+                }
+                control = service.getCharacteristic(LampBleConfig.CONTROL_UUID)
+                statusChar = service.getCharacteristic(LampBleConfig.STATUS_UUID)
+                val controlChar = control
+                val notifyChar = statusChar
+                if (controlChar == null || notifyChar == null ||
+                    controlChar.properties and BluetoothGattCharacteristic.PROPERTY_WRITE == 0 ||
+                    notifyChar.properties and BluetoothGattCharacteristic.PROPERTY_READ == 0 ||
+                    notifyChar.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY == 0
+                ) {
+                    onLinkLost()
+                    return@post
+                }
+                ccc = notifyChar.getDescriptor(LampBleConfig.CCC_UUID)
+                try {
+                    if (ccc != null && callbackGatt.setCharacteristicNotification(notifyChar, true)) {
+                        queue.add(GattQueue.Operation.subscribe())
+                        prefs.edit().putString(KEY_ADDRESS, callbackGatt.device.address).apply()
+                    } else {
+                        onLinkLost()
+                    }
+                } catch (_: RuntimeException) {
                     onLinkLost()
                 }
             }
         }
 
-        override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-            if (stopped) return
-            if (status != BluetoothGatt.GATT_SUCCESS) {
-                onLinkLost()
-                return
+        override fun onDescriptorWrite(
+            callbackGatt: BluetoothGatt,
+            descriptor: BluetoothGattDescriptor,
+            status: Int,
+        ) {
+            handler.post {
+                if (callbackGatt != gatt) return@post
+                if (LampBleConfig.CCC_UUID == descriptor.uuid) {
+                    completed(GattQueue.Kind.SUBSCRIBE, status == BluetoothGatt.GATT_SUCCESS)
+                }
             }
-            val characteristic = gatt.services
-                .asSequence()
-                .flatMap { it.characteristics.asSequence() }
-                .firstOrNull { it.uuid == LampBleConfig.WRITE_CHAR_UUID }
-            if (characteristic == null) {
-                onLinkLost()
-                return
+        }
+
+        override fun onCharacteristicWrite(
+            callbackGatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int,
+        ) {
+            handler.post {
+                if (callbackGatt != gatt) return@post
+                if (LampBleConfig.CONTROL_UUID == characteristic.uuid) {
+                    completed(GattQueue.Kind.WRITE, status == BluetoothGatt.GATT_SUCCESS)
+                }
             }
-            cancelConnectTimeout()
-            writeChar = characteristic
-            connected = true
-            reconnectAttempt = 0
-            postState(LampState.Connected)
+        }
+
+        override fun onCharacteristicRead(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            value: ByteArray,
+            status: Int,
+        ) {
+            handleRead(gatt, characteristic, value, status)
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun onCharacteristicRead(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int,
+        ) {
+            @Suppress("DEPRECATION")
+            handleRead(gatt, characteristic, characteristic.value, status)
+        }
+
+        override fun onCharacteristicChanged(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            value: ByteArray,
+        ) {
+            handleNotify(gatt, characteristic, value)
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun onCharacteristicChanged(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+        ) {
+            @Suppress("DEPRECATION")
+            handleNotify(gatt, characteristic, characteristic.value)
         }
     }
 
@@ -132,28 +254,30 @@ class LampBleClient(
     fun stop() {
         stopped = true
         handler.removeCallbacks(reconnectRunnable)
-        cancelConnectTimeout()
+        cancelTimeouts()
         stopScan()
-        releaseGatt(suppressDisconnectCallback = true)
-        writeChar = null
-        connected = false
+        releaseGatt()
+        ready = false
         reconnectAttempt = 0
+        postStatus(null)
         postState(LampState.Disconnected)
     }
 
+    fun send(command: LampProtocol.Command): Boolean {
+        if (!ready || gatt == null) return false
+        return queue.add(GattQueue.Operation.write(command))
+    }
+
     fun write(bytes: ByteArray) {
-        if (!connected || writeChar == null) return
-        val g = gatt ?: return
-        val char = writeChar ?: return
-        char.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-        char.value = bytes
-        @Suppress("DEPRECATION")
-        g.writeCharacteristic(char)
+        val command = LampProtocol.Command.entries.firstOrNull {
+            it.bytes().contentEquals(bytes)
+        } ?: return
+        send(command)
     }
 
     private fun startInternal() {
         if (stopped) return
-        cancelConnectTimeout()
+        cancelTimeouts()
         stopScan()
 
         if (!hasBlePermissions(appContext)) {
@@ -167,71 +291,194 @@ class LampBleClient(
             return
         }
 
-        connected = false
-        writeChar = null
-        releaseGatt(suppressDisconnectCallback = true)
+        ready = false
+        releaseGatt()
 
+        val lastAddress = prefs.getString(KEY_ADDRESS, null)
+        if (reconnectAttempt == 0 && !lastAddress.isNullOrBlank()) {
+            try {
+                connect(btAdapter.getRemoteDevice(lastAddress))
+                return
+            } catch (_: RuntimeException) {
+                // Fall through to scan.
+            }
+        }
+        startScan(btAdapter)
+    }
+
+    private fun startScan(btAdapter: BluetoothAdapter) {
         postState(LampState.Scanning)
         val scanner = btAdapter.bluetoothLeScanner
         if (scanner == null) {
             scheduleReconnect()
             return
         }
-        scanner.startScan(scanCallback)
+        val generation = scanGeneration + 1
+        scanGeneration = generation
+        val settings = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .build()
+        scanner.startScan(null, settings, scanCallback)
         handler.removeCallbacks(scanTimeoutRunnable)
         handler.postDelayed(scanTimeoutRunnable, SCAN_TIMEOUT_MS)
     }
 
+    private fun connect(device: BluetoothDevice) {
+        stopScan()
+        releaseGatt()
+        postState(LampState.Connecting)
+        try {
+            val connectedGatt = device.connectGatt(
+                appContext,
+                false,
+                gattCallback,
+                BluetoothDevice.TRANSPORT_LE,
+            )
+            gatt = connectedGatt
+            if (connectedGatt == null) {
+                onLinkLost()
+                return
+            }
+            handler.removeCallbacks(connectTimeoutRunnable)
+            handler.postDelayed(connectTimeoutRunnable, CONNECT_TIMEOUT_MS)
+        } catch (_: RuntimeException) {
+            onLinkLost()
+        }
+    }
+
+    private fun startOperation(operation: GattQueue.Operation) {
+        val currentGatt = gatt
+        if (currentGatt == null) {
+            queue.complete(operation, false)
+            return
+        }
+        val started = try {
+            when (operation.kind) {
+                GattQueue.Kind.SUBSCRIBE -> writeCcc(currentGatt)
+                GattQueue.Kind.READ -> {
+                    val characteristic = statusChar
+                    characteristic != null && currentGatt.readCharacteristic(characteristic)
+                }
+                GattQueue.Kind.WRITE -> {
+                    val command = operation.command
+                    val characteristic = control
+                    command != null && characteristic != null &&
+                        writeControl(currentGatt, characteristic, command.bytes())
+                }
+            }
+        } catch (_: RuntimeException) {
+            false
+        }
+        if (!started) {
+            queue.complete(operation, false)
+            return
+        }
+        handler.removeCallbacks(operationTimeoutRunnable)
+        handler.postDelayed(operationTimeoutRunnable, OPERATION_TIMEOUT_MS)
+    }
+
+    private fun writeCcc(currentGatt: BluetoothGatt): Boolean {
+        val descriptor = ccc ?: return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            currentGatt.writeDescriptor(
+                descriptor,
+                BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE,
+            ) == BluetoothGatt.GATT_SUCCESS
+        } else {
+            @Suppress("DEPRECATION")
+            descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            @Suppress("DEPRECATION")
+            currentGatt.writeDescriptor(descriptor)
+        }
+    }
+
+    private fun writeControl(
+        currentGatt: BluetoothGatt,
+        characteristic: BluetoothGattCharacteristic,
+        bytes: ByteArray,
+    ): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            currentGatt.writeCharacteristic(
+                characteristic,
+                bytes,
+                BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT,
+            ) == BluetoothGatt.GATT_SUCCESS
+        } else {
+            characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            @Suppress("DEPRECATION")
+            characteristic.value = bytes
+            @Suppress("DEPRECATION")
+            currentGatt.writeCharacteristic(characteristic)
+        }
+    }
+
+    private fun handleRead(
+        gatt: BluetoothGatt,
+        characteristic: BluetoothGattCharacteristic,
+        value: ByteArray?,
+        status: Int,
+    ) {
+        handler.post {
+            if (gatt != this.gatt || LampBleConfig.STATUS_UUID != characteristic.uuid) return@post
+            val ok = status == BluetoothGatt.GATT_SUCCESS && valueReceived(value)
+            completed(GattQueue.Kind.READ, ok)
+        }
+    }
+
+    private fun handleNotify(
+        gatt: BluetoothGatt,
+        characteristic: BluetoothGattCharacteristic,
+        value: ByteArray?,
+    ) {
+        handler.post {
+            if (gatt != this.gatt || LampBleConfig.STATUS_UUID != characteristic.uuid) return@post
+            valueReceived(value)
+        }
+    }
+
+    private fun valueReceived(bytes: ByteArray?): Boolean {
+        val parsed = LampProtocol.parse(bytes) ?: return false
+        lastStatusAt = SystemClock.elapsedRealtime()
+        postStatus(parsed)
+        return true
+    }
+
+    private fun completed(kind: GattQueue.Kind, success: Boolean) {
+        val active = queue.active() ?: return
+        if (active.kind != kind) return
+        handler.removeCallbacks(operationTimeoutRunnable)
+        queue.complete(active, success)
+    }
+
     private fun stopScan() {
         handler.removeCallbacks(scanTimeoutRunnable)
+        scanGeneration++
         try {
             adapter?.bluetoothLeScanner?.stopScan(scanCallback)
         } catch (_: Exception) {
         }
     }
 
-    private fun scheduleConnectTimeout() {
-        handler.removeCallbacks(connectTimeoutRunnable)
-        handler.postDelayed(connectTimeoutRunnable, CONNECT_TIMEOUT_MS)
-    }
-
-    private fun cancelConnectTimeout() {
-        handler.removeCallbacks(connectTimeoutRunnable)
-    }
-
-    /**
-     * Tears down the current GATT. When [suppressDisconnectCallback] is true, the next
-     * STATE_DISCONNECTED for this generation will not trigger reconnect (intentional close).
-     */
-    private fun releaseGatt(suppressDisconnectCallback: Boolean) {
-        if (suppressDisconnectCallback) {
-            ignoreDisconnectGeneration = gattGeneration
-        }
-        val g = gatt
+    private fun releaseGatt() {
+        queue.clear()
+        ready = false
+        val current = gatt
         gatt = null
-        connected = false
-        writeChar = null
+        control = null
+        statusChar = null
+        ccc = null
         try {
-            if (g != null) {
-                @Suppress("DEPRECATION")
-                g.disconnect()
-                g.close()
-            }
+            current?.disconnect()
+            current?.close()
         } catch (_: Exception) {
         }
     }
 
     private fun onLinkLost() {
         if (stopped) return
-        cancelConnectTimeout()
-        val g = gatt
-        gatt = null
-        connected = false
-        writeChar = null
-        try {
-            g?.close()
-        } catch (_: Exception) {
-        }
+        cancelTimeouts()
+        releaseGatt()
+        postStatus(null)
         scheduleReconnect()
     }
 
@@ -249,6 +496,18 @@ class LampBleClient(
         handler.postDelayed(reconnectRunnable, delayMs)
     }
 
+    private fun armWatchdog() {
+        handler.removeCallbacks(watchdogRunnable)
+        handler.postDelayed(watchdogRunnable, WATCHDOG_MS)
+    }
+
+    private fun cancelTimeouts() {
+        handler.removeCallbacks(connectTimeoutRunnable)
+        handler.removeCallbacks(operationTimeoutRunnable)
+        handler.removeCallbacks(watchdogRunnable)
+        handler.removeCallbacks(scanTimeoutRunnable)
+    }
+
     private fun postState(state: LampState) {
         handler.post {
             if (stopped && state != LampState.Disconnected) return@post
@@ -256,9 +515,18 @@ class LampBleClient(
         }
     }
 
+    private fun postStatus(status: LampProtocol.Status?) {
+        val callback = onStatus ?: return
+        handler.post { callback(status) }
+    }
+
     companion object {
-        private const val SCAN_TIMEOUT_MS = 11_000L
-        private const val CONNECT_TIMEOUT_MS = 10_000L
+        private const val PREFS_BIKE = "bike"
+        private const val KEY_ADDRESS = "address"
+        private const val SCAN_TIMEOUT_MS = 12_000L
+        private const val CONNECT_TIMEOUT_MS = 18_000L
+        private const val OPERATION_TIMEOUT_MS = 6_000L
+        private const val WATCHDOG_MS = 3_000L
 
         fun hasBlePermissions(context: Context): Boolean {
             return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

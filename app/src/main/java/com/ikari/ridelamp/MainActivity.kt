@@ -84,9 +84,9 @@ class MainActivity : AppCompatActivity() {
         AmapPrivacy.agree(this)
         locator = OnceLocator(this)
         searcher = PoiSearcher(this)
-        lampClient = LampBleClient(this) { state ->
+        lampClient = LampBleClient(this, onState = { state ->
             runOnUiThread { showLampState(state) }
-        }
+        })
         navigator = RideNavigator(
             this,
             lamp = lampClient,

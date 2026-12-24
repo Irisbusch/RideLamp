@@ -64,11 +64,7 @@ class RideNavigator(
         override fun onNaviInfoUpdate(info: NaviInfo?) {
             if (info == null) return
             onHud(TurnGuidance.Hud.from(info, destName))
-            if (info.iconType == 16) {
-                emitLamp(16, 0, arrived = true, force = false)
-            } else {
-                emitLamp(info.iconType, info.curStepRetainDistance, arrived = false, force = false)
-            }
+            emitLamp(info.iconType, arrived = info.iconType == 16, force = false)
         }
 
         override fun onLocationChange(location: AMapNaviLocation?) {
@@ -136,28 +132,23 @@ class RideNavigator(
 
     private fun showArrived() {
         onHud(TurnGuidance.Hud.arrived(destName))
-        emitLamp(16, 0, arrived = true, force = true)
+        emitLamp(16, arrived = true, force = true)
         endSession(stopNaviEngine = false)
     }
 
-    private fun emitLamp(amapIconType: Int, meters: Int, arrived: Boolean, force: Boolean) {
+    private fun emitLamp(amapIconType: Int, arrived: Boolean, force: Boolean) {
         val client = lamp ?: return
+        val command = LampTurnMapper.commandFor(amapIconType, arrived)
         val now = SystemClock.elapsedRealtime()
-        val candidate = LampSendGate.Candidate(amapIconType, meters, arrived, force)
-        if (!sendGate.shouldSend(now, candidate)) return
-        val bytes = if (arrived) {
-            LampProtocol.arrivedPacket(meters)
-        } else {
-            LampProtocol.guidance(amapIconType, meters)
-        }
-        Log.d(TAG, LampProtocol.toHex(bytes))
-        client.write(bytes)
+        if (!sendGate.shouldSend(now, command, force)) return
+        Log.d(TAG, "${command.name} ${LampProtocol.toHex(command.bytes())}")
+        client.send(command)
     }
 
     fun currentPath(): AMapNaviPath? = navi?.naviPath
 
     fun stop() {
-        emitLamp(16, 0, arrived = true, force = true)
+        emitLamp(16, arrived = true, force = true)
         endSession(stopNaviEngine = true)
         onStatus("已停止")
     }

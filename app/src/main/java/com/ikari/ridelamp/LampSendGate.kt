@@ -1,46 +1,39 @@
 package com.ikari.ridelamp
 
 class LampSendGate(
-    private val minIntervalMs: Long = 1000L,
-    private val minDistanceDeltaM: Int = 10
+    private val turnRefreshMs: Long = 25_000L,
 ) {
-    data class Candidate(
-        val amapIconType: Int,
-        val meters: Int,
-        val arrived: Boolean,
-        val force: Boolean = false
-    )
-
-    private var lastIcon: Int? = null
-    private var lastMeters: Int = 0
-    private var lastArrived: Boolean = false
+    private var lastCommand: LampProtocol.Command? = null
     private var lastSentAt: Long = -1L
 
-    fun shouldSend(nowMs: Long, candidate: Candidate): Boolean {
-        if (candidate.force) {
-            remember(nowMs, candidate)
+    fun shouldSend(
+        nowMs: Long,
+        command: LampProtocol.Command,
+        force: Boolean = false,
+    ): Boolean {
+        if (force) {
+            remember(nowMs, command)
             return true
         }
-        val iconChanged = lastIcon == null || lastIcon != candidate.amapIconType
-        val arrivedChanged = lastIcon != null && lastArrived != candidate.arrived
-        if (iconChanged || arrivedChanged) {
-            remember(nowMs, candidate)
+        if (lastCommand == null || lastCommand != command) {
+            remember(nowMs, command)
             return true
         }
-        if (lastSentAt >= 0 && nowMs - lastSentAt < minIntervalMs) {
-            return false
+        if (isTurn(command) && lastSentAt >= 0 && nowMs - lastSentAt >= turnRefreshMs) {
+            remember(nowMs, command)
+            return true
         }
-        if (kotlin.math.abs(candidate.meters - lastMeters) < minDistanceDeltaM) {
-            return false
-        }
-        remember(nowMs, candidate)
-        return true
+        return false
     }
 
-    private fun remember(nowMs: Long, candidate: Candidate) {
-        lastIcon = candidate.amapIconType
-        lastMeters = candidate.meters
-        lastArrived = candidate.arrived
+    private fun remember(nowMs: Long, command: LampProtocol.Command) {
+        lastCommand = command
         lastSentAt = nowMs
+    }
+
+    private fun isTurn(command: LampProtocol.Command): Boolean {
+        return command == LampProtocol.Command.LEFT ||
+            command == LampProtocol.Command.RIGHT ||
+            command == LampProtocol.Command.HAZARD
     }
 }
